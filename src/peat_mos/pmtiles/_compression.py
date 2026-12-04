@@ -1,40 +1,48 @@
-import gzip
 import zlib
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
 
 from peat_mos.pmtiles import _spec
-from peat_mos.pmtiles._datatypes import Err, Error, Ok, Result
+from peat_mos.pmtiles._errors import Error
 
 
-@dataclass(frozen=True, slots=True)
 class UnsupportedCompressionError(Error):
-    compression: _spec.Compression
+    def __init__(self, compression: _spec.Compression) -> None:
+        super().__init__(f"unsupported compression: {compression.name}")
+        self.compression = compression
 
 
-@dataclass(frozen=True, slots=True)
 class DecompressionFailedError(Error):
-    compression: _spec.Compression
-    detail: str
+    def __init__(self, compression: _spec.Compression, detail: str) -> None:
+        super().__init__(f"{compression.name} decompression failed: {detail}")
+        self.compression = compression
+        self.detail = detail
 
 
-def _decompress_gzip(data: memoryview) -> Result[memoryview, DecompressionFailedError]:
+def _decompress_gzip(chunks: Iterable[bytes]) -> Iterator[bytes]:
+    d = zlib.decompressobj(wbits=31)
     try:
-        return Ok(memoryview(gzip.decompress(data)))
-    except (gzip.BadGzipFile, zlib.error, EOFError) as e:
-        return Err(DecompressionFailedError(_spec.Compression.GZIP, str(e)))
+        for chunk in chunks:
+            if out := d.decompress(chunk):
+                yield out
+        if out := d.flush():
+            yield out
+    except zlib.error as e:
+        raise DecompressionFailedError(_spec.Compression.GZIP, str(e)) from e
+    if not d.eof:
+        raise DecompressionFailedError(_spec.Compression.GZIP, "truncated gzip stream")
 
 
 def decompress(
-    data: memoryview, compression: _spec.Compression
-) -> Result[memoryview, DecompressionFailedError | UnsupportedCompressionError]:
+    chunks: Iterable[bytes], compression: _spec.Compression
+) -> Iterator[bytes]:
     match compression:
         case _spec.Compression.NONE:
-            return Ok(data)
+            return iter(chunks)
         case _spec.Compression.GZIP:
-            return _decompress_gzip(data)
+            return _decompress_gzip(chunks)
         case (
             _spec.Compression.UNKNOWN
             | _spec.Compression.BROTLI
             | _spec.Compression.ZSTD
         ):
-            return Err(UnsupportedCompressionError(compression))
+            raise UnsupportedCompressionError(compression)

@@ -1,169 +1,200 @@
-import struct
+from dataclasses import dataclass
 
-import factories
 import pytest
 
 from peat_mos.pmtiles import _header, _spec
-from peat_mos.pmtiles._datatypes import Err, Ok
 
-# Independent of pmtiles._header's own struct definition, so a mistake in that
-# definition can't silently agree with this test's encoding of the same bytes.
-# Layout per spec v3 section 3: magic, version, 11 x u64, 6 x u8, 4 x i32, u8, 2 x i32.
-_HEADER_STRUCT = struct.Struct("<7sB11Q6B4iB2i")
+
+@dataclass(frozen=True, slots=True)
+class _Case:
+    buffer: bytes
+    expected: _spec.Header | _header.HeaderError
 
 
 @pytest.mark.parametrize(
-    (
-        "header",
-        "magic_number",
-        "clustered",
-        "internal_compression",
-        "tile_compression",
-        "tile_type",
-        "expected",
-    ),
+    "case",
     [
         pytest.param(
-            factories.header(),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            None,
-            None,
-            Ok(factories.header()),
-            id="round_trip",
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_spec.Header(
+                    version=3,
+                    root_directory_offset=127,
+                    root_directory_length=10,
+                    metadata_offset=200,
+                    metadata_length=0,
+                    leaf_directories_offset=300,
+                    leaf_directories_length=0,
+                    tile_data_offset=400,
+                    tile_data_length=100,
+                    number_of_addressed_tiles=1,
+                    number_of_tile_entries=1,
+                    number_of_tile_contents=1,
+                    clustered=True,
+                    internal_compression=_spec.Compression.GZIP,
+                    tile_compression=_spec.Compression.GZIP,
+                    tile_type=_spec.TileType.MVT,
+                    min_zoom=0,
+                    max_zoom=5,
+                    min_position=_spec.Position(longitude=0.0, latitude=0.0),
+                    max_position=_spec.Position(longitude=0.0, latitude=0.0),
+                    center_zoom=0,
+                    center_position=_spec.Position(longitude=0.0, latitude=0.0),
+                ),
+            ),
+            id="valid_header",
         ),
         pytest.param(
-            factories.header(version=99),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            None,
-            None,
-            Err(_header.UnsupportedVersionError(99)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573637f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.UnsupportedVersionError(99),
+            ),
             id="unsupported_version",
         ),
         pytest.param(
-            factories.header(min_zoom=5, max_zoom=3),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            None,
-            None,
-            Err(_header.MaxZoomBelowMinZoomError(min_zoom=5, max_zoom=3)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020201050300000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.MaxZoomBelowMinZoomError(min_zoom=5, max_zoom=3),
+            ),
             id="max_zoom_below_min_zoom",
         ),
         pytest.param(
-            factories.header(root_directory_offset=16380, root_directory_length=10),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            None,
-            None,
-            Err(
-                _header.RootDirectoryOutsideInitialBytesError(root_directory_end=16390)
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c657303fc3f000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.RootDirectoryOutsideInitialBytesError(
+                    root_directory_end=16390
+                ),
             ),
             id="root_directory_outside_initial_bytes",
         ),
         pytest.param(
-            factories.header(),
-            b"WRONG!!",
-            None,
-            None,
-            None,
-            None,
-            Err(_header.InvalidMagicNumberError(found=b"WRONG!!")),
+            _Case(
+                buffer=bytes.fromhex(
+                    "57524f4e472121037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.InvalidMagicNumberError(found=b"WRONG!!"),
+            ),
             id="invalid_magic_number",
         ),
         pytest.param(
-            factories.header(),
-            _spec.MAGIC_NUMBER,
-            2,
-            None,
-            None,
-            None,
-            Err(_header.InvalidClusteredValueError(2)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "02020201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.InvalidClusteredValueError(2),
+            ),
             id="invalid_clustered_value",
         ),
         pytest.param(
-            factories.header(),
-            _spec.MAGIC_NUMBER,
-            None,
-            99,
-            None,
-            None,
-            Err(_header.InvalidInternalCompressionError(99)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01630201000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.InvalidInternalCompressionError(99),
+            ),
             id="invalid_internal_compression",
         ),
         pytest.param(
-            factories.header(),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            99,
-            None,
-            Err(_header.InvalidTileCompressionError(99)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01026301000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.InvalidTileCompressionError(99),
+            ),
             id="invalid_tile_compression",
         ),
         pytest.param(
-            factories.header(),
-            _spec.MAGIC_NUMBER,
-            None,
-            None,
-            None,
-            99,
-            Err(_header.InvalidTileTypeError(99)),
+            _Case(
+                buffer=bytes.fromhex(
+                    "504d54696c6573037f00000000000000"
+                    "0a00000000000000c800000000000000"
+                    "00000000000000002c01000000000000"
+                    "00000000000000009001000000000000"
+                    "64000000000000000100000000000000"
+                    "01000000000000000100000000000000"
+                    "01020263000500000000000000000000"
+                    "000000000000000000000000000000"
+                ),
+                expected=_header.InvalidTileTypeError(99),
+            ),
             id="invalid_tile_type",
         ),
     ],
 )
-def test_decode_header(
-    header: _spec.Header,
-    magic_number: bytes,
-    clustered: int | None,
-    internal_compression: int | None,
-    tile_compression: int | None,
-    tile_type: int | None,
-    expected: object,
-) -> None:
-    buffer = memoryview(
-        _HEADER_STRUCT.pack(
-            magic_number,
-            header.version,
-            header.root_directory_offset,
-            header.root_directory_length,
-            header.metadata_offset,
-            header.metadata_length,
-            header.leaf_directories_offset,
-            header.leaf_directories_length,
-            header.tile_data_offset,
-            header.tile_data_length,
-            header.number_of_addressed_tiles,
-            header.number_of_tile_entries,
-            header.number_of_tile_contents,
-            int(header.clustered) if clustered is None else clustered,
-            int(header.internal_compression)
-            if internal_compression is None
-            else internal_compression,
-            int(header.tile_compression)
-            if tile_compression is None
-            else tile_compression,
-            int(header.tile_type) if tile_type is None else tile_type,
-            header.min_zoom,
-            header.max_zoom,
-            round(header.min_position.longitude * _spec.POSITION_SCALE),
-            round(header.min_position.latitude * _spec.POSITION_SCALE),
-            round(header.max_position.longitude * _spec.POSITION_SCALE),
-            round(header.max_position.latitude * _spec.POSITION_SCALE),
-            header.center_zoom,
-            round(header.center_position.longitude * _spec.POSITION_SCALE),
-            round(header.center_position.latitude * _spec.POSITION_SCALE),
-        )
-    )
-    assert _header.decode_header(buffer) == expected
+def test_decode_header(case: _Case) -> None:
+    if isinstance(case.expected, _header.HeaderError):
+        with pytest.raises(type(case.expected)) as excinfo:
+            _header.decode_header(memoryview(case.buffer))
+        assert excinfo.value == case.expected
+    else:
+        assert _header.decode_header(memoryview(case.buffer)) == case.expected
 
 
 def test_decode_header_too_short() -> None:
-    assert _header.decode_header(memoryview(b"\x00" * 10)) == Err(
-        _header.HeaderTooShortError(length=10)
-    )
+    with pytest.raises(_header.HeaderTooShortError) as excinfo:
+        _header.decode_header(memoryview(b"\x00" * 10))
+    assert excinfo.value == _header.HeaderTooShortError(length=10)

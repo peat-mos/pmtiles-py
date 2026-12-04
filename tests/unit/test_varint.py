@@ -1,85 +1,99 @@
+from collections.abc import Iterable
+from dataclasses import dataclass
+
 import pytest
 
 from peat_mos.pmtiles import _varint
-from peat_mos.pmtiles._datatypes import Err, Ok
+
+
+@dataclass(frozen=True, slots=True)
+class _Case:
+    chunks: Iterable[bytes]
+    expected: list[int] | _varint.VarintError
 
 
 @pytest.mark.parametrize(
-    ("encoded", "start_index", "expected"),
+    "case",
     [
-        pytest.param(b"\x00", 0, Ok(_varint.VarintRead(0, 1)), id="zero"),
+        pytest.param(_Case(chunks=[], expected=[]), id="empty_input_yields_nothing"),
+        pytest.param(_Case(chunks=[b""], expected=[]), id="empty_chunk_yields_nothing"),
+        pytest.param(_Case(chunks=[b"\x00"], expected=[0]), id="zero"),
         pytest.param(
-            b"\x01", 0, Ok(_varint.VarintRead(1, 1)), id="one_byte_min_continuation"
+            _Case(chunks=[b"\x01"], expected=[1]), id="one_byte_min_continuation"
         ),
-        pytest.param(b"\x7f", 0, Ok(_varint.VarintRead(127, 1)), id="one_byte_max"),
-        pytest.param(b"\x80\x01", 0, Ok(_varint.VarintRead(128, 2)), id="two_byte_min"),
-        pytest.param(b"\xac\x02", 0, Ok(_varint.VarintRead(300, 2)), id="two_byte_mid"),
+        pytest.param(_Case(chunks=[b"\x7f"], expected=[127]), id="one_byte_max"),
+        pytest.param(_Case(chunks=[b"\x80\x01"], expected=[128]), id="two_byte_min"),
+        pytest.param(_Case(chunks=[b"\xac\x02"], expected=[300]), id="two_byte_mid"),
         pytest.param(
-            b"\xff\xff\xff\xff\x0f",
-            0,
-            Ok(_varint.VarintRead(2**32 - 1, 5)),
+            _Case(chunks=[b"\xff\xff\xff\xff\x0f"], expected=[2**32 - 1]),
             id="four_byte_u32_max",
         ),
         pytest.param(
-            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01",
-            0,
-            Ok(_varint.VarintRead(2**64 - 1, 10)),
+            _Case(
+                chunks=[b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01"],
+                expected=[2**64 - 1],
+            ),
             id="ten_byte_u64_max",
         ),
         pytest.param(
-            b"\x00\xac\x02",
-            1,
-            Ok(_varint.VarintRead(300, 3)),
-            id="start_index_mid_buffer",
-        ),
-        pytest.param(
-            b"", 0, Err(_varint.UnterminatedVarintError(at_index=0)), id="empty_buffer"
-        ),
-        pytest.param(
-            b"\x80\x80\x80",
-            0,
-            Err(_varint.UnterminatedVarintError(at_index=3)),
-            id="unterminated_mid_buffer",
-        ),
-        pytest.param(
-            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02",
-            0,
-            Err(_varint.VarintOverflowError(at_index=0)),
-            id="overflow_tenth_byte_just_over",
-        ),
-    ],
-)
-def test_read_varint(encoded: bytes, start_index: int, expected: object) -> None:
-    assert _varint.read_varint(memoryview(encoded), start_index) == expected
-
-
-@pytest.mark.parametrize(
-    ("encoded", "start_index", "count", "expected"),
-    [
-        pytest.param(
-            b"\x00\xac\x02\x7f",
-            0,
-            3,
-            Ok(_varint.VarintsRead((0, 300, 127), 4)),
+            _Case(chunks=[b"\x00\xac\x02\x7f"], expected=[0, 300, 127]),
             id="reads_sequential_values",
         ),
         pytest.param(
-            b"\x01",
-            0,
-            0,
-            Ok(_varint.VarintsRead((), 0)),
-            id="zero_count_returns_empty_without_advancing",
+            _Case(chunks=[b"\xac", b"\x02"], expected=[300]),
+            id="varint_split_across_chunk_boundary",
         ),
         pytest.param(
-            b"\x00\x80\x80\x80",
-            0,
-            2,
-            Err(_varint.UnterminatedVarintError(at_index=4)),
-            id="propagates_error_from_underlying_read",
+            _Case(chunks=[b"\x00", b"", b"\xac\x02"], expected=[0, 300]),
+            id="empty_chunk_between_varints_is_skipped",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\x80\x80\x80"],
+                expected=_varint.UnterminatedVarintError(at_index=3),
+            ),
+            id="unterminated_at_end_of_chunks",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\x80", b"\x80"],
+                expected=_varint.UnterminatedVarintError(at_index=2),
+            ),
+            id="unterminated_split_across_chunks",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02"],
+                expected=_varint.VarintOverflowError(at_index=0),
+            ),
+            id="overflow_on_tenth_byte_just_over",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\x80" * 11], expected=_varint.VarintOverflowError(at_index=0)
+            ),
+            id="overflow_without_terminator",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\xff" * 5, b"\xff" * 4 + b"\x02"],
+                expected=_varint.VarintOverflowError(at_index=0),
+            ),
+            id="overflow_split_across_chunks",
+        ),
+        pytest.param(
+            _Case(
+                chunks=[b"\x00\x80\x80\x80"],
+                expected=_varint.UnterminatedVarintError(at_index=4),
+            ),
+            id="propagates_error_partway_through_sequence",
         ),
     ],
 )
-def test_read_varints(
-    encoded: bytes, start_index: int, count: int, expected: object
-) -> None:
-    assert _varint.read_varints(memoryview(encoded), start_index, count) == expected
+def test_iter_varints(case: _Case) -> None:
+    if isinstance(case.expected, _varint.VarintError):
+        with pytest.raises(type(case.expected)) as excinfo:
+            list(_varint.iter_varints(case.chunks))
+        assert excinfo.value == case.expected
+    else:
+        assert list(_varint.iter_varints(case.chunks)) == case.expected
