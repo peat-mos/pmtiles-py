@@ -118,6 +118,10 @@ def read_tile(
                 _iter_range_exact(file, offset, length), header.internal_compression
             )
             entry = _directory.search_directory(chunks, tile_id)
+            if header.internal_compression != _spec.Compression.NONE:
+                # Decompressors verify integrity only at the end of the stream.
+                for _ in chunks:
+                    pass
         except (
             _ShortReadError,
             _compression.DecompressionFailedError,
